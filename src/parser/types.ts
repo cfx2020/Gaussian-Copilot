@@ -62,6 +62,7 @@ export interface ThermoInfo {
 }
 
 export interface GaussianSummary {
+  inputRoute?: string;
   frames: Frame[];
   frequencies: FrequencyMode[];
   scfEnergies: number[];

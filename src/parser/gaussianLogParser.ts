@@ -199,6 +199,22 @@ async function parseMapleCompanionXyzFrame(
   }
 }
 
+function readInputRoute(lines: string[], index: number): string {
+  let route = lines[index].trimStart();
+  const border = lines[index - 1]?.trim() ?? '';
+  if (/^-{3,}$/.test(border)) {
+    for (let i = index + 1; i < lines.length; i++) {
+      const line = lines[i];
+      if (/^\s*-{3,}\s*$/.test(line)) return route.trim();
+      if (!line.startsWith(' ') || !line.trim()) break;
+      // Gaussian wraps even inside a keyword, with one print-margin space on each line.
+      if (lines[i - 1].slice(1).length < border.length) route += ' ';
+      route += line.slice(1);
+    }
+  }
+  return lines[index].trim();
+}
+
 export async function parseGaussianLog(filePath: string, maxFrames: number): Promise<GaussianSummary> {
   const content = await fs.readFile(filePath, 'utf8');
   const lines = content.split(/\r?\n/);
@@ -223,6 +239,7 @@ export async function parseGaussianLog(filePath: string, maxFrames: number): Pro
   let normalTermination = termination.status === 'normal';
   let methodFromScf: string | undefined;
   let basisFromRoute: string | undefined;
+  let inputRoute: string | undefined;
   let calculationType: string | undefined;
   let charge: number | undefined;
   let multiplicity: number | undefined;
@@ -261,6 +278,13 @@ export async function parseGaussianLog(filePath: string, maxFrames: number): Pro
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     const trimmedLine = line.trim();
+
+    if (/^#[pnt]?(?:\s|$)/i.test(trimmedLine)) {
+      const route = readInputRoute(lines, i);
+      if (!inputRoute || /(?:^|[\s,])opt(?=[\s,=(]|$)/i.test(route)) {
+        inputRoute = route;
+      }
+    }
 
     const basisMatch = line.match(/Standard basis:\s*(.+)/i)
       ?? line.match(/General basis read from cards:\s*(.+)/i)
@@ -791,6 +815,7 @@ export async function parseGaussianLog(filePath: string, maxFrames: number): Pro
 
   return {
     frames: clippedFrames,
+    inputRoute,
     frequencies,
     scfEnergies,
     freeEnergy,

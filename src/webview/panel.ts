@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { Atom, FrequencyMode, GaussianSummary } from '../parser/types';
+import { buildTransitionStateRoute } from '../templates/transitionStateRoute';
 
 export interface ViewerRenderOptions {
   backgroundColor: string;
@@ -171,13 +172,8 @@ async function addCustomSolvent(state: vscode.Memento, initialParameters?: strin
   return key;
 }
 
-function buildRoute(route: string, kind: 'ts' | 'sol' | 'sol-current' | 'opt-current' | 'irc', solvent?: string): string {
+function buildRoute(route: string, kind: 'sol' | 'sol-current' | 'irc', solvent?: string): string {
   const { prefix, body } = ensureRoutePrefix(route || '#p');
-  if (kind === 'ts') {
-    const kept = removeRouteKeywords(body, ['opt', 'guess', 'geom']);
-    const combined = normalizeSpaces(`${kept} opt=(calcfc,ts,nofreeze,noeigentest)`);
-    return `${prefix} ${combined}`.trim();
-  }
 
   if (kind === 'sol' || kind === 'sol-current') {
     const kept = removeRouteKeywords(body, ['opt', 'freq', 'irc', 'scrf', 'guess', 'geom']);
@@ -190,13 +186,6 @@ function buildRoute(route: string, kind: 'ts' | 'sol' | 'sol-current' | 'opt-cur
 
   const kept = removeRouteKeywords(body, ['opt', 'freq', 'irc', 'scrf', 'guess', 'geom']);
   const combined = normalizeSpaces(`${kept} irc=(maxpoints=200,maxcyc=500,rcfc,LQA) guess=read geom=check`);
-  return `${prefix} ${combined}`.trim();
-}
-
-function buildReadTsRoute(route: string): string {
-  const { prefix, body } = ensureRoutePrefix(route || '#p');
-  const kept = removeRouteKeywords(body, ['opt', 'guess', 'geom']);
-  const combined = normalizeSpaces(`${kept} opt=(readfc,ts,nofreeze,noeigentest) guess=read geom=check`);
   return `${prefix} ${combined}`.trim();
 }
 
@@ -557,8 +546,9 @@ async function buildNextInputPlan(
   const solventKeyword = genericSolventParameters ? 'generic' : solvent;
 
   let route: string;
-  if (kind === 'ts-read') {
-    route = buildReadTsRoute(template.route);
+  if (kind === 'ts' || kind === 'ts-read') {
+    const sourceRoute = companionTemplate?.route ?? summary.inputRoute ?? template.route;
+    route = buildTransitionStateRoute(sourceRoute, kind === 'ts' ? 'calcfc' : 'readfc');
   } else if (kind === 'opt-current') {
     route = buildContinueOptimizationRoute(template.route, summary, Boolean(companionTemplate));
   } else {
