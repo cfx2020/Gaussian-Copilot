@@ -41,7 +41,7 @@ Gaussian 工作流增强扩展：在 VS Code 中完成 `.gjf` 提交、`.log/.ou
   - 默认输出为原文件名后加 `1`（如 `foo1.gjf`）
   - 优先继承同目录同名 `.gjf` 的原始 route，适用于 TS / fix / opt 等任务中途续跑
 - 支持 `从当前帧进行Sol溶剂化` 与 `read` 方法分开选择
-- 记住上次选择的溶剂；自定义溶剂也会自动恢复
+- 选择「添加自定义溶剂」，输入 Generic 参数并命名，即可在后续计算中从下拉框复用
 ![Next panel workflows](https://raw.githubusercontent.com/cfx2020/Gaussian-Copilot/main/image/PixPin_2026-04-14_13-45-57.jpg)
 
 ### 4) 作业时间线与状态跟踪

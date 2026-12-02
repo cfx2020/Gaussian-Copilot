@@ -28,6 +28,7 @@ interface NextInputPlan {
   route: string;
   chkName: string;
   oldChkValue?: string;
+  genericSolventParameters?: string;
   content: string;
 }
 
@@ -79,6 +80,95 @@ function normalizeSolventKeyword(solvent: string): string {
     return 'dichloroethane';
   }
   return trimmed;
+}
+
+function normalizeGenericSolventParameters(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) {
+    return '';
+  }
+
+  const sections = trimmed
+    .replace(/[;；,，]/g, '\n')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const parameters: string[] = [];
+  for (const section of sections) {
+    const matches = Array.from(section.matchAll(/([A-Za-z][A-Za-z0-9]*)\s*=\s*([^\s;；,，]+)/g));
+    if (!matches.length) {
+      parameters.push(section);
+      continue;
+    }
+    for (const match of matches) {
+      parameters.push(`${match[1]}=${match[2]}`);
+    }
+  }
+
+  return parameters.join('\n');
+}
+
+interface CustomSolvent {
+  name: string;
+  parameters: string;
+}
+
+const solventKeyPrefix = 'gaussianCopilot.solventPreset.';
+const solventSelectionKey = 'gaussianCopilot.nextSolventSelection';
+
+function savedSolventOptions(state: vscode.Memento) {
+  const options = state.keys().filter((key) => key.startsWith(solventKeyPrefix)).map((key) => ({
+    value: key,
+    ...state.get<CustomSolvent>(key)!,
+  }));
+  const previous = state.get<string>('gaussianCopilot.nextGenericSolventParameters')
+    ?? state.get<string>('gaussianCopilot.nextCustomSolvent', '');
+  if (previous.includes('=')) {
+    options.push({ value: '__custom__', name: '上次的自定义参数', parameters: previous });
+  }
+  return options;
+}
+
+async function addCustomSolvent(state: vscode.Memento, initialParameters?: string): Promise<string | undefined> {
+  const input = await vscode.window.showInputBox({
+    title: '添加自定义溶剂 (1/2)',
+    prompt: '输入 Generic 溶剂参数，可用空格、逗号或分号分隔。',
+    placeHolder: 'Eps=3.12 EpsInf=1.873 HbondBasicity=0.38',
+    value: initialParameters?.replace(/\r?\n/g, ' '),
+    validateInput: (value) => normalizeGenericSolventParameters(value) ? undefined : '请输入溶剂参数。',
+  });
+  const parameters = normalizeGenericSolventParameters(input ?? '');
+  if (!parameters) {
+    return;
+  }
+
+  const keyFor = (name: string) => solventKeyPrefix + name.trim().normalize('NFC').toLowerCase();
+  const validateName = (name: string) => {
+    if (!name.trim()) {
+      return '请输入溶剂名称。';
+    }
+    if (state.get(keyFor(name))) {
+      return '已有同名的自定义溶剂，请换一个名称。';
+    }
+    return undefined;
+  };
+  const name = (await vscode.window.showInputBox({
+    title: '添加自定义溶剂 (2/2)',
+    prompt: '为这组参数命名，以后可直接从溶剂下拉框选择。',
+    placeHolder: '溶剂名称',
+    validateInput: validateName,
+  }))?.trim();
+  if (!name) {
+    return;
+  }
+  const error = validateName(name);
+  if (error) {
+    throw new Error(error);
+  }
+  const key = keyFor(name);
+  await state.update(key, { name, parameters });
+  return key;
 }
 
 function buildRoute(route: string, kind: 'ts' | 'sol' | 'sol-current' | 'opt-current' | 'irc', solvent?: string): string {
@@ -435,6 +525,7 @@ async function buildNextInputPlan(
   kind: 'ts' | 'ts-read' | 'sol' | 'sol-current' | 'opt-current' | 'irc',
   frameIndex: number,
   solvent?: string,
+  genericSolventParametersInput?: string,
 ): Promise<NextInputPlan> {
   const companionTemplate = await loadTemplateFromCompanionGjf(logPath);
   const template = companionTemplate ?? defaultTemplateFromSummary(logPath, summary);
@@ -460,13 +551,18 @@ async function buildNextInputPlan(
 
   const link0 = normalizeLink0(template.link0, chkName, oldChkValue);
 
+  const genericSolventParameters = (kind === 'sol' || kind === 'sol-current')
+    ? normalizeGenericSolventParameters(genericSolventParametersInput || '')
+    : '';
+  const solventKeyword = genericSolventParameters ? 'generic' : solvent;
+
   let route: string;
   if (kind === 'ts-read') {
     route = buildReadTsRoute(template.route);
   } else if (kind === 'opt-current') {
     route = buildContinueOptimizationRoute(template.route, summary, Boolean(companionTemplate));
   } else {
-    route = buildRoute(template.route, kind, solvent);
+    route = buildRoute(template.route, kind, solventKeyword);
   }
 
   if (kind === 'sol' || kind === 'sol-current') {
@@ -497,6 +593,10 @@ async function buildNextInputPlan(
     lines.push(basisTail);
     lines.push('');
   }
+  if (genericSolventParameters) {
+    lines.push(genericSolventParameters);
+    lines.push('');
+  }
 
   const content = `${lines.join('\n').replace(/\n+$/g, '')}\n\n\n`;
   return {
@@ -504,6 +604,7 @@ async function buildNextInputPlan(
     route,
     chkName,
     oldChkValue,
+    genericSolventParameters,
     content,
   };
 }
@@ -605,8 +706,6 @@ export function showLogPanel(
   summary: GaussianSummary,
   viewerOptions: ViewerRenderOptions,
 ): void {
-  const savedSolventSelection = context.globalState.get<string>('gaussianCopilot.nextSolventSelection', 'water');
-  const savedCustomSolvent = context.globalState.get<string>('gaussianCopilot.nextCustomSolvent', '');
   const panel = vscode.window.createWebviewPanel(
     'gaussianLogViewer',
     `Gaussian 可视化: ${title}`,
@@ -646,9 +745,22 @@ export function showLogPanel(
       tsIntermediates: tsIntermediateCapability,
     },
     nextDefaults: {
-      solventSelection: savedSolventSelection,
-      customSolvent: savedCustomSolvent,
+      solventSelection: context.globalState.get<string>(solventSelectionKey, 'water'),
+      customSolvents: savedSolventOptions(context.globalState),
     },
+  }).replace(/</g, '\\u003c');
+
+  function refreshSolventOptions(selection?: string) {
+    return panel.webview.postMessage({
+      type: 'solventOptions',
+      options: savedSolventOptions(context.globalState),
+      selection,
+    });
+  }
+  panel.onDidChangeViewState(() => {
+    if (panel.active) {
+      void refreshSolventOptions();
+    }
   });
 
   panel.webview.onDidReceiveMessage(async (message: unknown) => {
@@ -657,44 +769,49 @@ export function showLogPanel(
       kind?: 'ts' | 'ts-read' | 'sol' | 'sol-current' | 'opt-current' | 'irc';
       frameIndex?: number;
       solvent?: string;
+      genericSolventParameters?: string;
       solventSelection?: string;
       currentValue?: string;
-      fallbackValue?: string;
       step?: number;
+      copyFormat?: 'gaussian' | 'xyz';
     };
 
     if (req?.type === 'saveSolventPreference') {
-      const solventSelection = String(req.solventSelection || 'water').trim() || 'water';
-      const customSolvent = String(req.solvent || '').trim();
-      await context.globalState.update('gaussianCopilot.nextSolventSelection', solventSelection);
-      await context.globalState.update('gaussianCopilot.nextCustomSolvent', customSolvent);
+      await context.globalState.update(solventSelectionKey, req.solventSelection || 'water');
       return;
     }
 
     if (req?.type === 'requestCustomSolvent') {
-      const picked = await vscode.window.showInputBox({
-        title: '输入自定义溶剂',
-        prompt: '用于 scrf=(smd,solvent=xxx) 中的 xxx',
-        placeHolder: '例如：dmf',
-        value: req.currentValue?.trim() || '',
-      });
-
-      if (picked === undefined) {
-        panel.webview.postMessage({
-          type: 'cancelCustomSolvent',
-          fallbackValue: req.fallbackValue?.trim() || 'water',
-        });
-        return;
+      try {
+        const selection = await addCustomSolvent(context.globalState, req.currentValue);
+        if (selection) {
+          await context.globalState.update(solventSelectionKey, selection);
+          await refreshSolventOptions(selection);
+        }
+      } catch (error) {
+        void vscode.window.showErrorMessage(`保存自定义溶剂失败：${error instanceof Error ? error.message : String(error)}`);
       }
+      return;
+    }
 
-      const trimmedPicked = picked.trim();
-      await context.globalState.update('gaussianCopilot.nextSolventSelection', trimmedPicked ? '__custom__' : 'water');
-      await context.globalState.update('gaussianCopilot.nextCustomSolvent', trimmedPicked);
-
-      panel.webview.postMessage({
-        type: 'setCustomSolvent',
-        value: trimmedPicked,
-      });
+    if (req?.type === 'copyCoordinates') {
+      const rawFrameIndex = Number.isFinite(req.frameIndex) ? Number(req.frameIndex) : 0;
+      const frameIndex = Math.max(0, Math.min(summary.frames.length - 1, rawFrameIndex));
+      const frame = summary.frames[frameIndex];
+      const copyFormat = req.copyFormat === 'xyz' ? 'xyz' : 'gaussian';
+      let ok = false;
+      let message = '当前帧没有可复制的坐标。';
+      if (frame?.atoms.length) {
+        try {
+          const content = copyFormat === 'xyz' ? toXyzString(summary, frameIndex) : atomsToGaussianCoordinates(frame.atoms);
+          await vscode.env.clipboard.writeText(content);
+          ok = true;
+          message = copyFormat === 'xyz' ? '已复制 XYZ 块' : '已复制 Gaussian 坐标';
+        } catch (error) {
+          message = `复制失败：${error instanceof Error ? error.message : String(error)}`;
+        }
+      }
+      void panel.webview.postMessage({ type: 'copyCoordinatesResult', copyFormat, ok, message });
       return;
     }
 
@@ -743,6 +860,7 @@ export function showLogPanel(
         req.kind,
         Number.isFinite(req.frameIndex) ? Number(req.frameIndex) : 0,
         req.solvent,
+        req.genericSolventParameters,
       );
 
       const skipPreview = context.workspaceState.get<boolean>('chemAssist.nextPreviewDisabled', false);
@@ -760,6 +878,7 @@ export function showLogPanel(
           `%chk: ${plan.chkName}`,
           `%oldchk: ${plan.oldChkValue ?? '(无)'}`,
           `Route: ${plan.route}`,
+          ...(plan.genericSolventParameters ? ['', 'Generic solvent parameters:', plan.genericSolventParameters] : []),
           '',
           '可选：点“生成并不再显示”可跳过后续预览。',
         ].join('\n');
@@ -1221,6 +1340,9 @@ export function showLogPanel(
       overflow: hidden;
     }
     .info-drawer-tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
       flex-shrink: 0;
       padding: 8px;
       border-bottom: 1px solid color-mix(in srgb, var(--gc-border) 52%, transparent);
@@ -1517,6 +1639,17 @@ export function showLogPanel(
     }
     .tabs { display: flex; gap: 8px; margin-bottom: 8px; }
     .tab-btn { border: 1px solid color-mix(in srgb, var(--gc-border) 82%, transparent); background: transparent; color: inherit; border-radius: 8px; padding: 5px 11px; cursor: pointer; flex: 1 1 90px; min-width: 0; }
+    .copy-icon {
+      flex: 0 0 28px;
+      height: 28px;
+      padding: 0;
+      display: inline-grid;
+      place-items: center;
+    }
+    .copy-icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+    .info-drawer .copy-icon:hover { background: var(--vscode-toolbar-hoverBackground); }
+    .copy-icon:focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 1px; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     .tab-btn.active { background: linear-gradient(160deg, rgba(30, 108, 98, 0.62), rgba(20, 72, 98, 0.58)); color: #dffff6; }
     .tab-panel { display: none; }
     .tab-panel.active { display: block; }
@@ -2128,6 +2261,13 @@ export function showLogPanel(
             <button id="tabOverviewBtn" class="tab-btn active">Overview</button>
             <button id="tabThermoBtn" class="tab-btn">Thermo</button>
             <button id="tabNextBtn" class="tab-btn">Next</button>
+            <button id="copyCoordinatesBtn" class="tab-btn copy-icon" aria-label="复制当前帧 Gaussian 坐标" title="复制当前帧 Gaussian 坐标">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4H5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1h-2 M7 2.5h6v3H7z M7 9h6 M7 12h6 M7 15h3"/></svg>
+            </button>
+            <button id="copyXyzBtn" class="tab-btn copy-icon" aria-label="复制当前帧 XYZ 坐标块" title="复制当前帧 XYZ 坐标块">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m10 2 7 4v8l-7 4-7-4V6z M3 6l7 4 7-4 M10 10v8"/></svg>
+            </button>
+            <span id="copyStatus" class="sr-only" role="status"></span>
           </div>
           <div class="info-drawer-panels">
             <div id="tabOverview" class="tab-panel active">
@@ -2174,7 +2314,7 @@ export function showLogPanel(
                   <div class="next-action-block">
                     <div class="next-action-block-title">Sol 溶剂化</div>
                     <div class="action-row">
-                      <select id="nextSolvent" class="solvent-select">
+                      <select id="nextSolvent" class="solvent-select" aria-label="溶剂">
                         <option value="water">Water</option>
                         <option value="DMSO">DMSO</option>
                         <option value="nitro-methane">Nitro-methane</option>
@@ -2194,7 +2334,8 @@ export function showLogPanel(
                         <option value="CCl4">CCl4</option>
                         <option value="cyclohexane">Cyclohexane</option>
                         <option value="heptane">Heptane</option>
-                        <option value="__custom__">自定义...</option>
+                        <optgroup id="savedSolvents" label="自定义溶剂" hidden></optgroup>
+                        <option value="__add__">添加自定义溶剂…</option>
                       </select>
                     </div>
                     <div class="action-row">
@@ -2260,6 +2401,8 @@ export function showLogPanel(
     const loopPlayBtn = document.getElementById('loopPlayBtn');
     const loopStopBtn = document.getElementById('loopStopBtn');
     const loopPlayCheckbox = document.getElementById('loopPlay');
+    const copyCoordinatesBtn = document.getElementById('copyCoordinatesBtn');
+    const copyXyzBtn = document.getElementById('copyXyzBtn');
     const infoDrawer = document.getElementById('infoDrawer');
     const tabOverviewBtn = document.getElementById('tabOverviewBtn');
     const tabThermoBtn = document.getElementById('tabThermoBtn');
@@ -2344,7 +2487,6 @@ export function showLogPanel(
     let pendingFrameIndex = 0;
     let currentFrameIndex = frameOrder[initialFrameIndex] ?? initialFrameIndex;
     let currentDisplayFrameIndex = initialFrameIndex;
-    let customSolvent = String(data.nextDefaults?.customSolvent || '').trim();
     let lastSelectedSolvent = 'water';
     let resizeTimer = null;
     let lastRenderedXyz = '';
@@ -2829,40 +2971,17 @@ export function showLogPanel(
       toolbarStatus.classList.toggle('warn', status === 'error');
     }
 
-    function syncCustomSolventOptionLabel() {
-      const customOption = nextSolvent.querySelector('option[value="__custom__"]');
-      if (!customOption) {
-        return;
-      }
-      customOption.textContent = customSolvent ? ('自定义: ' + customSolvent) : '自定义...';
-    }
-
-    function syncSavedSolventSelection() {
-      const selected = String(nextSolvent.value || 'water').trim() || 'water';
-      const solvent = selected === '__custom__' ? customSolvent : '';
-      vscodeApi.postMessage({
-        type: 'saveSolventPreference',
-        solventSelection: selected,
-        solvent,
-      });
-    }
-
-    function applySavedSolventSelection() {
-      syncCustomSolventOptionLabel();
-      const savedSelection = String(data.nextDefaults?.solventSelection || 'water').trim() || 'water';
-      const hasSavedOption = Boolean(nextSolvent.querySelector('option[value="' + savedSelection.replace(/"/g, '\\"') + '"]'));
-      if (savedSelection === '__custom__' && customSolvent) {
-        nextSolvent.value = '__custom__';
-        lastSelectedSolvent = '__custom__';
-        return;
-      }
-      if (hasSavedOption && savedSelection !== '__custom__') {
-        nextSolvent.value = savedSelection;
-        lastSelectedSolvent = savedSelection;
-        return;
-      }
-      nextSolvent.value = 'water';
-      lastSelectedSolvent = 'water';
+    function renderSolvents(presets, selection = lastSelectedSolvent) {
+      const group = document.getElementById('savedSolvents');
+      group.replaceChildren(...presets.map((preset) => {
+        const option = new Option(preset.name, preset.value);
+        option.dataset.parameters = preset.parameters;
+        return option;
+      }));
+      group.hidden = !presets.length;
+      nextSolvent.value = selection;
+      if (!nextSolvent.value) nextSolvent.value = 'water';
+      lastSelectedSolvent = nextSolvent.value;
     }
 
     function tableRow(label, value, unit) {
@@ -2965,6 +3084,34 @@ export function showLogPanel(
       stopVibration();
       requestRenderFrame(Number(frameSlider.value));
     });
+
+    function bindCopyButton(button, copyFormat) {
+      const icon = button.querySelector('path');
+      const originalIcon = icon.getAttribute('d');
+      const label = button.title;
+      let timer;
+      button.addEventListener('click', () => {
+        vscodeApi.postMessage({
+          type: 'copyCoordinates',
+          copyFormat,
+          frameIndex: getActualFrameIndex(Number(frameSlider.value) || 0),
+        });
+      });
+      return (message, ok) => {
+        clearTimeout(timer);
+        icon.setAttribute('d', ok ? 'm3 10 4.5 4.5L17 5' : 'm5 5 10 10 M15 5 5 15');
+        button.title = message;
+        document.getElementById('copyStatus').textContent = message;
+        timer = setTimeout(() => {
+          icon.setAttribute('d', originalIcon);
+          button.title = label;
+        }, 1600);
+      };
+    }
+    const copyFeedback = {
+      gaussian: bindCopyButton(copyCoordinatesBtn, 'gaussian'),
+      xyz: bindCopyButton(copyXyzBtn, 'xyz'),
+    };
 
     ampSlider.addEventListener('input', () => {
       ampLabel.textContent = Number(ampSlider.value).toFixed(1);
@@ -3172,7 +3319,7 @@ export function showLogPanel(
     renderOverview();
     renderThermo();
     renderToolbarStatus();
-    applySavedSolventSelection();
+    renderSolvents(data.nextDefaults.customSolvents, data.nextDefaults.solventSelection);
     if (isXyzSource) {
       [nextTsReadBtn, nextSolBtn, nextIrcBtn].forEach((button) => {
         if (!button) {
@@ -3219,67 +3366,39 @@ export function showLogPanel(
     });
 
     nextSolvent.addEventListener('change', () => {
-      const selected = String(nextSolvent.value || '').trim() || 'water';
-      if (selected !== '__custom__') {
-        lastSelectedSolvent = selected;
-        syncSavedSolventSelection();
+      if (nextSolvent.value === '__add__') {
+        nextSolvent.value = lastSelectedSolvent;
+        vscodeApi.postMessage({
+          type: 'requestCustomSolvent',
+          currentValue: lastSelectedSolvent === '__custom__' ? nextSolvent.selectedOptions[0]?.dataset.parameters : undefined,
+        });
         return;
       }
-      vscodeApi.postMessage({
-        type: 'requestCustomSolvent',
-        currentValue: customSolvent,
-        fallbackValue: lastSelectedSolvent,
-      });
+      lastSelectedSolvent = nextSolvent.value;
+      vscodeApi.postMessage({ type: 'saveSolventPreference', solventSelection: lastSelectedSolvent });
     });
 
     window.addEventListener('message', (event) => {
       const msg = event.data || {};
-      if (msg.type === 'cancelCustomSolvent') {
-        nextSolvent.value = String(msg.fallbackValue || 'water').trim() || 'water';
-        return;
+      if (msg.type === 'copyCoordinatesResult') {
+        copyFeedback[msg.copyFormat]?.(msg.message, msg.ok);
+      } else if (msg.type === 'solventOptions') {
+        renderSolvents(msg.options, msg.selection);
       }
-      if (msg.type !== 'setCustomSolvent') {
-        return;
-      }
-
-      const trimmed = String(msg.value || '').trim();
-      if (!trimmed) {
-        customSolvent = '';
-        syncCustomSolventOptionLabel();
-        nextSolvent.value = 'water';
-        lastSelectedSolvent = 'water';
-        syncSavedSolventSelection();
-        return;
-      }
-
-      customSolvent = trimmed;
-      syncCustomSolventOptionLabel();
-      nextSolvent.value = '__custom__';
-      lastSelectedSolvent = '__custom__';
-      syncSavedSolventSelection();
     });
 
-    nextSolCurrentBtn.addEventListener('click', () => {
-      const selected = String(nextSolvent.value || 'water').trim() || 'water';
-      const solvent = selected === '__custom__' ? (customSolvent || 'water') : selected;
+    function previewSolvation(kind) {
+      const selected = nextSolvent.selectedOptions[0];
       vscodeApi.postMessage({
         type: 'previewNextInput',
-        kind: 'sol-current',
+        kind,
         frameIndex: getActualFrameIndex(Number(frameSlider.value) || 0),
-        solvent,
+        solvent: selected.value,
+        genericSolventParameters: selected.dataset.parameters,
       });
-    });
-
-    nextSolBtn.addEventListener('click', () => {
-      const selected = String(nextSolvent.value || 'water').trim() || 'water';
-      const solvent = selected === '__custom__' ? (customSolvent || 'water') : selected;
-      vscodeApi.postMessage({
-        type: 'previewNextInput',
-        kind: 'sol',
-        frameIndex: getActualFrameIndex(Number(frameSlider.value) || 0),
-        solvent,
-      });
-    });
+    }
+    nextSolCurrentBtn.addEventListener('click', () => previewSolvation('sol-current'));
+    nextSolBtn.addEventListener('click', () => previewSolvation('sol'));
 
     nextIrcBtn.addEventListener('click', () => {
       vscodeApi.postMessage({
