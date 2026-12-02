@@ -1,16 +1,25 @@
 import * as vscode from 'vscode';
-import { access } from 'fs/promises';
-import { readFile } from 'fs/promises';
+import { access, readFile, stat } from 'fs/promises';
 import * as path from 'path';
 import { getSettings } from '../config/settings';
 import { logError, logInfo } from '../logging/diagnostics';
 import { classifyGaussianTermination } from '../parser/termination';
+import {
+  CancelJobOutcome,
+  CancelJobsSummary,
+  isOutputFreshForSubmission,
+  isSchedulerActiveState,
+  mapWithConcurrency,
+  shouldConfirmTerminalState,
+  summarizeCancelJobOutcomes,
+} from '../submission/jobTracking';
 import { createSubmitter } from '../submission/submitter';
 import { JobState, SubmitMode, SubmitResult } from '../submission/types';
 
 const STORAGE_KEY = 'chemAssist.jobs';
 const DISMISSED_STORAGE_KEY = 'chemAssist.dismissedJobs';
 const DISMISSED_JOB_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const STATUS_CONFIRM_CONCURRENCY = 4;
 
 export interface JobRecord {
   id: string;
@@ -33,6 +42,19 @@ interface ActiveJobInfo {
   name: string;
   state: JobState;
   workDir?: string;
+}
+
+interface PendingStatusConfirmation {
+  job: JobRecord;
+  schedulerState?: JobState;
+}
+
+type JobRecordUpdate = Pick<JobRecord, 'id' | 'submittedAt'>
+  & Partial<Pick<JobRecord, 'fileName' | 'state' | 'failureReason' | 'schedulerWorkDir'>>;
+
+interface OutputInspection {
+  hasFreshOutput: boolean;
+  terminal?: { state: JobState; reason?: string };
 }
 
 interface FindFileOptions {
@@ -105,6 +127,12 @@ function parseSchedulerHintDirs(stdout: string): string[] {
   }
 
   return dirs;
+}
+
+function parseSchedulerJobName(stdout: string): string | undefined {
+  const match = stdout.match(/\bJob_Name\s*=\s*([^\r\n]+)/i);
+  const value = match?.[1]?.trim();
+  return value || undefined;
 }
 
 function getStateLabel(state: JobState): string {
@@ -270,6 +298,7 @@ export class JobTreeProvider implements vscode.TreeDataProvider<TreeNode>, vscod
   private dismissedJobs: DismissedJobRecord[] = [];
   private timer: NodeJS.Timeout | undefined;
   private refreshInFlight: Promise<void> | undefined;
+  private refreshAgainRequested = false;
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.jobs = this.context.workspaceState.get<JobRecord[]>(STORAGE_KEY, []);
@@ -350,12 +379,15 @@ export class JobTreeProvider implements vscode.TreeDataProvider<TreeNode>, vscod
     this.refresh();
   }
 
-  async refreshStatuses(): Promise<void> {
+  async refreshStatuses(options: { queueIfBusy?: boolean } = {}): Promise<void> {
     if (this.refreshInFlight) {
+      if (options.queueIfBusy ?? true) {
+        this.refreshAgainRequested = true;
+      }
       return this.refreshInFlight;
     }
 
-    this.refreshInFlight = this.refreshStatusesCore()
+    this.refreshInFlight = this.refreshStatusesUntilIdle()
       .finally(() => {
         this.refreshInFlight = undefined;
       });
@@ -363,21 +395,29 @@ export class JobTreeProvider implements vscode.TreeDataProvider<TreeNode>, vscod
     return this.refreshInFlight;
   }
 
+  private async refreshStatusesUntilIdle(): Promise<void> {
+    do {
+      this.refreshAgainRequested = false;
+      await this.refreshStatusesCore();
+    } while (this.refreshAgainRequested);
+  }
+
   private async refreshStatusesCore(): Promise<void> {
     const submitter = await createSubmitter(this.context);
     const activeJobsById = await this.fetchActiveJobsMap(submitter);
-    this.mergeDiscoveredJobs(activeJobsById);
+    const discoveredJobs = this.mergeDiscoveredJobs(activeJobsById);
+    const pendingConfirmations: PendingStatusConfirmation[] = [];
 
-    const updated: JobRecord[] = [];
+    const snapshotUpdated: JobRecord[] = [];
 
     for (const job of this.jobs) {
       if (job.state === 'cancelled') {
-        updated.push(job);
+        snapshotUpdated.push(job);
         continue;
       }
 
       if (!looksLikePbsJobId(job.id)) {
-        updated.push(job);
+        snapshotUpdated.push(job);
         continue;
       }
 
@@ -385,38 +425,41 @@ export class JobTreeProvider implements vscode.TreeDataProvider<TreeNode>, vscod
       if (active) {
         const nextName = !job.filePath ? normalizeDiscoveredFileName(active.name) : job.fileName;
         const nextJob = { ...job, fileName: nextName, schedulerWorkDir: active.workDir ?? job.schedulerWorkDir };
-        const terminal = await this.detectTerminalStateFromOutput(nextJob);
-        updated.push(
-          terminal
-            ? { ...nextJob, state: terminal.state, failureReason: terminal.reason }
-            : { ...nextJob, state: active.state, failureReason: undefined },
-        );
+        if (isSchedulerActiveState(active.state)) {
+          snapshotUpdated.push({ ...nextJob, state: active.state, failureReason: undefined });
+        } else {
+          snapshotUpdated.push(nextJob);
+          pendingConfirmations.push({ job: nextJob, schedulerState: active.state });
+        }
         continue;
       }
 
-      try {
-        const status = await submitter.query(job.id);
-        const terminal = await this.detectTerminalStateFromOutput(job);
-        updated.push(
-          terminal
-            ? { ...job, state: terminal.state, failureReason: terminal.reason }
-            : { ...job, state: status.state, failureReason: status.state === 'failed' ? job.failureReason : undefined },
-        );
-      } catch (e) {
-        const message = e instanceof Error ? e.message : String(e);
-        logError(`Refresh job ${job.id} failed: ${message}`);
-        if (isJobMissingInScheduler(message)) {
-          const terminal = await this.inferTerminalState(job);
-          updated.push({ ...job, state: terminal.state, failureReason: terminal.reason });
-        } else {
-          updated.push(job);
-        }
+      snapshotUpdated.push(job);
+      if (shouldConfirmTerminalState(job.state)) {
+        pendingConfirmations.push({ job });
       }
     }
 
-    this.jobs = updated;
+    this.jobs = snapshotUpdated;
     await this.persist();
     this.refresh();
+
+    const [detailUpdates, statusUpdates] = await Promise.all([
+      this.fetchDiscoveredJobDetails(discoveredJobs, submitter),
+      mapWithConcurrency(
+        pendingConfirmations,
+        STATUS_CONFIRM_CONCURRENCY,
+        (pending) => this.confirmPendingStatus(pending, submitter),
+      ),
+    ]);
+
+    const updates = [...detailUpdates, ...statusUpdates].filter(
+      (update): update is JobRecordUpdate => update !== undefined,
+    );
+    if (this.applyJobUpdates(updates)) {
+      await this.persist();
+      this.refresh();
+    }
   }
 
   private async fetchActiveJobsMap(submitter: Awaited<ReturnType<typeof createSubmitter>>): Promise<Map<string, ActiveJobInfo>> {
@@ -435,9 +478,9 @@ export class JobTreeProvider implements vscode.TreeDataProvider<TreeNode>, vscod
     }
   }
 
-  private mergeDiscoveredJobs(activeJobsById: Map<string, ActiveJobInfo>): void {
+  private mergeDiscoveredJobs(activeJobsById: Map<string, ActiveJobInfo>): JobRecord[] {
     if (!activeJobsById.size) {
-      return;
+      return [];
     }
 
     const known = new Set(this.jobs.map((job) => job.id));
@@ -463,6 +506,130 @@ export class JobTreeProvider implements vscode.TreeDataProvider<TreeNode>, vscod
       this.jobs = [...discovered, ...this.jobs].slice(0, 200);
       logInfo(`Discovered ${discovered.length} existing jobs from scheduler.`);
     }
+
+    return discovered;
+  }
+
+  private async fetchDiscoveredJobDetails(
+    jobs: JobRecord[],
+    submitter: Awaited<ReturnType<typeof createSubmitter>>,
+  ): Promise<Array<JobRecordUpdate | undefined>> {
+    const activeJobs = jobs.filter((job) => isSchedulerActiveState(job.state));
+    return mapWithConcurrency(activeJobs, STATUS_CONFIRM_CONCURRENCY, async (job) => {
+      try {
+        const status = await submitter.query(job.id);
+        const schedulerWorkDir = parseSchedulerHintDirs(status.stdout)[0];
+        const schedulerName = parseSchedulerJobName(status.stdout);
+        if (!schedulerWorkDir && !schedulerName && !isSchedulerActiveState(status.state)) {
+          return undefined;
+        }
+
+        return {
+          id: job.id,
+          submittedAt: job.submittedAt,
+          fileName: schedulerName ? normalizeDiscoveredFileName(schedulerName) : job.fileName,
+          schedulerWorkDir: schedulerWorkDir ?? job.schedulerWorkDir,
+          state: isSchedulerActiveState(status.state) ? status.state : job.state,
+          failureReason: undefined,
+        };
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        logError(`Enrich discovered job ${job.id} failed: ${message}`);
+        return undefined;
+      }
+    });
+  }
+
+  private async confirmPendingStatus(
+    pending: PendingStatusConfirmation,
+    submitter: Awaited<ReturnType<typeof createSubmitter>>,
+  ): Promise<JobRecordUpdate | undefined> {
+    const { job } = pending;
+    let schedulerState = pending.schedulerState;
+
+    if (!schedulerState || schedulerState === 'unknown') {
+      try {
+        const status = await submitter.query(job.id);
+        schedulerState = status.state;
+        if (isSchedulerActiveState(schedulerState)) {
+          return {
+            id: job.id,
+            submittedAt: job.submittedAt,
+            state: schedulerState,
+            failureReason: undefined,
+            schedulerWorkDir: parseSchedulerHintDirs(status.stdout)[0] ?? job.schedulerWorkDir,
+          };
+        }
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        if (!isJobMissingInScheduler(message)) {
+          logError(`Refresh job ${job.id} failed: ${message}`);
+          return undefined;
+        }
+
+        const terminal = await this.inferTerminalState(job);
+        return {
+          id: job.id,
+          submittedAt: job.submittedAt,
+          state: terminal.state,
+          failureReason: terminal.reason,
+        };
+      }
+    }
+
+    const output = await this.inspectOutput(job);
+    if (output.terminal) {
+      return {
+        id: job.id,
+        submittedAt: job.submittedAt,
+        state: output.terminal.state,
+        failureReason: output.terminal.reason,
+      };
+    }
+
+    if (schedulerState === 'completed' || schedulerState === 'failed') {
+      return {
+        id: job.id,
+        submittedAt: job.submittedAt,
+        state: schedulerState,
+        failureReason: schedulerState === 'failed' ? job.failureReason : undefined,
+      };
+    }
+
+    return undefined;
+  }
+
+  private applyJobUpdates(updates: JobRecordUpdate[]): boolean {
+    if (!updates.length) {
+      return false;
+    }
+
+    const byKey = new Map<string, JobRecordUpdate>();
+    for (const update of updates) {
+      const key = `${update.id}\n${update.submittedAt}`;
+      byKey.set(key, { ...byKey.get(key), ...update });
+    }
+    let changed = false;
+
+    this.jobs = this.jobs.map((job) => {
+      const update = byKey.get(`${job.id}\n${job.submittedAt}`);
+      if (!update) {
+        return job;
+      }
+
+      const next = { ...job, ...update };
+      if (
+        next.fileName !== job.fileName
+        || next.state !== job.state
+        || next.failureReason !== job.failureReason
+        || next.schedulerWorkDir !== job.schedulerWorkDir
+      ) {
+        changed = true;
+      }
+      return next;
+    });
+
+    return changed;
   }
 
   private resolveSchedulerUsername(): string {
@@ -515,48 +682,82 @@ export class JobTreeProvider implements vscode.TreeDataProvider<TreeNode>, vscod
     }
   }
 
-  async cancelJob(item: unknown): Promise<void> {
-    const target = getJobFromUnknown(item);
-    if (!target) {
-      void vscode.window.showWarningMessage('未识别到可取消的作业条目。');
-      return;
-    }
-    if (!looksLikePbsJobId(target.id)) {
-      void vscode.window.showWarningMessage('该作业不是 PBS 作业，无法取消。');
-      return;
+  async cancelJobs(items: readonly unknown[]): Promise<CancelJobsSummary> {
+    const outcomes: CancelJobOutcome[] = [];
+    const targets: JobRecord[] = [];
+    const seen = new Set<string>();
+
+    for (const item of items) {
+      const target = getJobFromUnknown(item);
+      if (!target) {
+        outcomes.push({ status: 'skipped' });
+        continue;
+      }
+
+      const key = `${target.id}\n${target.submittedAt}`;
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      targets.push(target);
     }
 
-    if (target.state === 'cancelled' || target.state === 'completed' || target.state === 'failed') {
-      void vscode.window.showInformationMessage(`作业 ${target.id} 已是终态（${target.state}），无需再次取消。`);
-      return;
+    const actionable = targets.filter((target) => (
+      looksLikePbsJobId(target.id)
+      && target.state !== 'cancelled'
+      && target.state !== 'completed'
+      && target.state !== 'failed'
+    ));
+    const actionableKeys = new Set(actionable.map((target) => `${target.id}\n${target.submittedAt}`));
+    for (const target of targets) {
+      if (!actionableKeys.has(`${target.id}\n${target.submittedAt}`)) {
+        outcomes.push({ status: 'skipped' });
+      }
+    }
+
+    if (!actionable.length) {
+      return summarizeCancelJobOutcomes(outcomes);
     }
 
     const submitter = await createSubmitter(this.context);
-    let result;
-    try {
-      result = await submitter.cancel(target.id);
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      if (isJobMissingInScheduler(message)) {
-        this.jobs = this.jobs.map((job) => (job.id === target.id ? { ...job, state: 'cancelled' } : job));
-        await this.persist();
-        this.refresh();
-        void vscode.window.showInformationMessage(`作业 ${target.id} 已不在队列中，状态已更新为 cancelled。`);
-        return;
+    const cancelledKeys = new Set<string>();
+
+    for (const target of actionable) {
+      const key = `${target.id}\n${target.submittedAt}`;
+      try {
+        const result = await submitter.cancel(target.id);
+        if (result.ok) {
+          cancelledKeys.add(key);
+          outcomes.push({ status: 'cancelled' });
+        } else {
+          const message = `${target.id}: ${result.stderr || '未知错误'}`;
+          outcomes.push({ status: 'failed', message });
+          logError(`Cancel job failed: ${message}`);
+        }
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        if (isJobMissingInScheduler(message)) {
+          cancelledKeys.add(key);
+          outcomes.push({ status: 'cancelled' });
+        } else {
+          const detail = `${target.id}: ${message}`;
+          outcomes.push({ status: 'failed', message: detail });
+          logError(`Cancel job failed: ${detail}`);
+        }
       }
-      throw e;
     }
 
-    const nextState: JobState = result.ok ? 'cancelled' : target.state;
-    this.jobs = this.jobs.map((job) => (job.id === target.id ? { ...job, state: nextState } : job));
-    await this.persist();
-    this.refresh();
-
-    if (result.ok) {
-      void vscode.window.showInformationMessage(`已取消作业 ${target.id}`);
-    } else {
-      void vscode.window.showErrorMessage(`取消失败: ${result.stderr || '未知错误'}`);
+    if (cancelledKeys.size > 0) {
+      this.jobs = this.jobs.map((job) => (
+        cancelledKeys.has(`${job.id}\n${job.submittedAt}`)
+          ? { ...job, state: 'cancelled', failureReason: undefined }
+          : job
+      ));
+      await this.persist();
+      this.refresh();
     }
+
+    return summarizeCancelJobOutcomes(outcomes);
   }
 
   refresh(): void {
@@ -759,40 +960,47 @@ export class JobTreeProvider implements vscode.TreeDataProvider<TreeNode>, vscod
       return { state: 'cancelled' };
     }
 
-    const terminal = await this.detectTerminalStateFromOutput(job);
-    if (terminal) {
-      return terminal;
+    const output = await this.inspectOutput(job);
+    if (output.terminal) {
+      return output.terminal;
     }
 
-    const output = await this.findOutputFile(job, { queryScheduler: false });
-    if (!output) {
+    if (!output.hasFreshOutput) {
       return { state: 'completed' };
     }
 
     return { state: 'failed', reason: '未检测到 Normal termination' };
   }
 
-  private async detectTerminalStateFromOutput(job: JobRecord): Promise<{ state: JobState; reason?: string } | undefined> {
+  private async inspectOutput(job: JobRecord): Promise<OutputInspection> {
     const output = await this.findOutputFile(job, { queryScheduler: false });
     if (!output) {
-      return undefined;
+      return { hasFreshOutput: false };
     }
 
     try {
+      const outputStat = await stat(output.uri.fsPath);
+      if (!isOutputFreshForSubmission(job.submittedAt, outputStat.mtimeMs)) {
+        return { hasFreshOutput: false };
+      }
+
       const content = await readFile(output.uri.fsPath, 'utf8');
       const termination = classifyGaussianTermination(content);
       if (termination.status === 'normal') {
-        return { state: 'completed' };
+        return { hasFreshOutput: true, terminal: { state: 'completed' } };
       }
       if (termination.status === 'error') {
-        return { state: 'failed', reason: formatFailureReason(termination.reason) ?? '计算异常结束' };
+        return {
+          hasFreshOutput: true,
+          terminal: { state: 'failed', reason: formatFailureReason(termination.reason) ?? '计算异常结束' },
+        };
       }
+      return { hasFreshOutput: true };
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       logError(`Read output file failed (${output.uri.fsPath}): ${message}`);
+      return { hasFreshOutput: false };
     }
-
-    return undefined;
   }
 
   private configureAutoRefresh(): void {
@@ -802,7 +1010,7 @@ export class JobTreeProvider implements vscode.TreeDataProvider<TreeNode>, vscod
     }
 
     this.timer = setInterval(() => {
-      void this.refreshStatuses().catch((e: unknown) => {
+      void this.refreshStatuses({ queueIfBusy: false }).catch((e: unknown) => {
         const message = e instanceof Error ? e.message : String(e);
         logError(`Auto refresh jobs failed: ${message}`);
       });

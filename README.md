@@ -79,13 +79,14 @@ Gaussian 工作流增强扩展：在 VS Code 中完成 `.gjf` 提交、`.log/.ou
 
 ## 📦 Release Notes
 
-详见 [CHANGELOG.md](CHANGELOG.md)。
+详见 [v0.7.0 发布说明](docs/release-notes-v0.7.0.md) 和 [CHANGELOG.md](CHANGELOG.md)。
 
 ## ⚙️ Configuration
 
 ### Submit
 - `gaussianCopilot.submit.runCommandTemplate`：提交命令模板（占位符：`{file}`、`{basename}`、`{dir}`）
 - `gaussianCopilot.submit.preCommands`：提交前预执行命令（与提交命令在同一 shell 中顺序执行）
+- `gaussianCopilot.submit.batchDelayMs`：批量提交时两个文件之间的等待时间（毫秒）；调度器容易把快速提交的作业排到同一计算节点时可调大
 
 ### Job View
 - `gaussianCopilot.jobs.autoRefreshSeconds`：作业状态自动刷新间隔（秒，`0` 表示关闭）

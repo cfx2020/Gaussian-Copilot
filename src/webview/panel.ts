@@ -698,7 +698,7 @@ export function showLogPanel(
 ): void {
   const panel = vscode.window.createWebviewPanel(
     'gaussianLogViewer',
-    `Gaussian 可视化: ${title}`,
+    `GC: ${title}`,
     vscode.ViewColumn.Active,
     {
       enableScripts: true,

@@ -5,8 +5,6 @@ import { GaussianCopilotSettings } from '../config/settings';
 import { JobStatusResult, SchedulerJobSummary, SubmitRequest, SubmitResult, Submitter } from './types';
 
 const SCHEDULER_COMMAND_TIMEOUT_MS = 20_000;
-const JOB_DETAIL_TIMEOUT_MS = 5_000;
-const JOB_DETAIL_CONCURRENCY = 4;
 
 function renderCommand(template: string, req: SubmitRequest): string {
   const dir = path.dirname(req.localFilePath);
@@ -146,7 +144,7 @@ async function runCommand(
   }
 }
 
-function parseQstatUserOutput(stdout: string): SchedulerJobSummary[] {
+export function parseQstatUserOutput(stdout: string): SchedulerJobSummary[] {
   const lines = stdout.split(/\r?\n/);
   const jobs: SchedulerJobSummary[] = [];
   const seen = new Set<string>();
@@ -243,97 +241,8 @@ function parseQstatUserOutput(stdout: string): SchedulerJobSummary[] {
   return jobs;
 }
 
-function extractFullJobNameFromQstatFull(stdout: string): string | undefined {
-  const match = stdout.match(/\bJob_Name\s*=\s*([^\r\n]+)/i);
-  if (!match?.[1]) {
-    return undefined;
-  }
-  const value = match[1].trim();
-  return value || undefined;
-}
-
-function extractWorkDirFromQstatFull(stdout: string): string | undefined {
-  const dirs: string[] = [];
-
-  const addDir = (value: string | undefined): void => {
-    if (!value) {
-      return;
-    }
-    const normalized = value.trim();
-    if (normalized && !dirs.includes(normalized)) {
-      dirs.push(normalized);
-    }
-  };
-
-  const initWorkDirMatch = stdout.match(/\binit_work_dir\s*=\s*([^\r\n]+)/i);
-  if (initWorkDirMatch?.[1]) {
-    addDir(initWorkDirMatch[1]);
-  }
-
-  const variableListMatch = stdout.match(/\bVariable_List\s*=\s*([\s\S]+)/i);
-  if (variableListMatch?.[1]) {
-    const workdirMatch = variableListMatch[1].match(/\bPBS_O_WORKDIR=([^,\r\n]+)/i);
-    if (workdirMatch?.[1]) {
-      addDir(workdirMatch[1]);
-    }
-  }
-
-  const outputPathMatch = stdout.match(/\bOutput_Path\s*=\s*[^:\s]+:([^\r\n]+)/i);
-  if (outputPathMatch?.[1]) {
-    addDir(path.dirname(outputPathMatch[1].trim()));
-  }
-
-  return dirs[0];
-}
-
-async function mapWithConcurrency<T, R>(
-  items: T[],
-  limit: number,
-  mapper: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (nextIndex < items.length) {
-      const currentIndex = nextIndex;
-      nextIndex += 1;
-      results[currentIndex] = await mapper(items[currentIndex]);
-    }
-  });
-
-  await Promise.all(workers);
-  return results;
-}
-
-async function enrichJobNamesWithQstatFull(
-  jobs: SchedulerJobSummary[],
-  preCommands: string[],
-): Promise<SchedulerJobSummary[]> {
-  if (!jobs.length) {
-    return jobs;
-  }
-
-  const enriched = await mapWithConcurrency(jobs, JOB_DETAIL_CONCURRENCY, async (job) => {
-    try {
-      const result = await runCommand(`qstat -f ${job.id}`, undefined, preCommands, JOB_DETAIL_TIMEOUT_MS);
-      const fullName = extractFullJobNameFromQstatFull(result.stdout);
-      const workDir = extractWorkDirFromQstatFull(result.stdout);
-      if (!fullName && !workDir) {
-        return job;
-      }
-      return {
-        ...job,
-        name: fullName ?? job.name,
-        workDir,
-      };
-    } catch {
-      // Keep the parsed short name if qstat -f fails for a specific job.
-      return job;
-    }
-  });
-
-  return enriched;
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 export class LocalSubmitter implements Submitter {
@@ -423,26 +332,37 @@ export class LocalSubmitter implements Submitter {
   }
 
   async listUserJobs(username: string): Promise<SchedulerJobSummary[]> {
-    if (!username.trim()) {
+    const normalizedUsername = username.trim();
+    if (!normalizedUsername) {
       return [];
     }
 
-    // Use -a flag to show all job states, which often provides better formatting
-    // of long job names. Fallback to -u if -a doesn't work
-    let result;
+    const quotedUsername = shellQuote(normalizedUsername);
+    let jobs: SchedulerJobSummary[] = [];
+    let primaryError: unknown;
+
+    // Prefer -a for less truncated long names, but some PBS variants accept the
+    // command while returning a table this parser cannot use.
     try {
-      result = await runCommand(`qstat -a -u ${username}`, undefined, this.settings.preCommands, SCHEDULER_COMMAND_TIMEOUT_MS);
+      const result = await runCommand(`qstat -a -u ${quotedUsername}`, undefined, this.settings.preCommands, SCHEDULER_COMMAND_TIMEOUT_MS);
+      jobs = parseQstatUserOutput(result.stdout);
     } catch (e) {
-      // Fallback to original command if -a is not supported
+      primaryError = e;
+    }
+
+    if (!jobs.length) {
       try {
-        result = await runCommand(`qstat -u ${username}`, undefined, this.settings.preCommands, SCHEDULER_COMMAND_TIMEOUT_MS);
+        const fallbackResult = await runCommand(`qstat -u ${quotedUsername}`, undefined, this.settings.preCommands, SCHEDULER_COMMAND_TIMEOUT_MS);
+        jobs = parseQstatUserOutput(fallbackResult.stdout);
       } catch (innerE) {
-        const message = innerE instanceof Error ? innerE.message : String(innerE);
-        throw new Error(`Failed to query job status: ${message}`);
+        const fallbackMessage = innerE instanceof Error ? innerE.message : String(innerE);
+        if (primaryError) {
+          const primaryMessage = primaryError instanceof Error ? primaryError.message : String(primaryError);
+          throw new Error(`Failed to query job status: ${primaryMessage}; fallback failed: ${fallbackMessage}`);
+        }
       }
     }
 
-    const jobs = parseQstatUserOutput(result.stdout);
-    return enrichJobNamesWithQstatFull(jobs, this.settings.preCommands);
+    return jobs;
   }
 }

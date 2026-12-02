@@ -4,6 +4,7 @@ import { BuiltinTemplate, GjfTemplate } from '../templates/types';
 export interface GaussianCopilotSettings {
   runCommandTemplate: string;
   preCommands: string[];
+  batchDelayMs: number;
   pbs: {
     queue: string;
     nodes: number;
@@ -65,6 +66,7 @@ export function getSettings(): GaussianCopilotSettings {
       legacyCfg.get<string>('submit.localCommandTemplate', 'gsub {file}'),
     ),
     preCommands: getConfigValue(cfg, legacyCfg, 'submit.preCommands', ['source ~/.bashrc']),
+    batchDelayMs: Math.max(0, getConfigValue(cfg, legacyCfg, 'submit.batchDelayMs', 1500)),
     pbs: {
       queue: getConfigValue(cfg, legacyCfg, 'pbs.queue', ''),
       nodes: getConfigValue(cfg, legacyCfg, 'pbs.nodes', 1),

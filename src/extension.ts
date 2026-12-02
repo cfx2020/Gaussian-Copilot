@@ -85,6 +85,25 @@ function getJobRecordFromTreeItem(item: unknown): JobRecord | undefined {
   return undefined;
 }
 
+function resolveJobContextTargets(item: unknown, selection: readonly unknown[]): unknown[] {
+  const selectedJobs = selection.filter((entry) => getJobRecordFromTreeItem(entry) !== undefined);
+  const clickedJob = getJobRecordFromTreeItem(item);
+  if (!clickedJob) {
+    return selectedJobs;
+  }
+
+  const clickedIsSelected = selectedJobs.some((entry) => {
+    const selectedJob = getJobRecordFromTreeItem(entry);
+    return selectedJob?.id === clickedJob.id && selectedJob.submittedAt === clickedJob.submittedAt;
+  });
+
+  return clickedIsSelected ? selectedJobs : [item];
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function parseSchedulerOutputLocation(stdout: string): { host: string; remoteDir: string } | undefined {
   const match = stdout.match(/Output_Path\s*=\s*([^:\s]+):([^\r\n]+)/i);
   if (!match?.[1] || !match?.[2]) {
@@ -465,6 +484,7 @@ async function handleBatchSubmit(context: vscode.ExtensionContext, jobsProvider:
   }
 
   const submitter = await createSubmitter(context);
+  const batchDelayMs = getSettings().batchDelayMs;
   let success = 0;
   let failed = 0;
 
@@ -475,6 +495,12 @@ async function handleBatchSubmit(context: vscode.ExtensionContext, jobsProvider:
         const current = targets[index];
         const fileName = path.basename(current.fsPath);
         const baseName = path.basename(current.fsPath, '.gjf');
+
+        if (index > 0 && batchDelayMs > 0) {
+          progress.report({ message: `等待 ${batchDelayMs}ms 后提交 ${index + 1}/${targets.length}: ${fileName}` });
+          await sleep(batchDelayMs);
+        }
+
         progress.report({ message: `${index + 1}/${targets.length}: ${fileName}` });
 
         try {
@@ -566,18 +592,48 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     vscode.commands.registerCommand('chemAssist.refreshJobs', async () => {
-      await jobsProvider.refreshStatuses();
-      info('作业状态已刷新');
+      const startedAt = Date.now();
+      await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: '正在刷新 Gaussian 作业状态',
+          cancellable: false,
+        },
+        async (progress) => {
+          progress.report({ message: '正在查询 PBS 队列…' });
+          await jobsProvider.refreshStatuses();
+        },
+      );
+      info(`作业状态已刷新（${Date.now() - startedAt}ms）`);
     }),
   );
 
   context.subscriptions.push(
     vscode.commands.registerCommand('chemAssist.cancelJob', async (item: unknown) => {
-      if (!item) {
+      const targets = resolveJobContextTargets(item, jobTreeView.selection);
+      if (!targets.length) {
         warn('请选择一个作业后再取消。');
         return;
       }
-      await jobsProvider.cancelJob(item);
+
+      const result = await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: `正在取消 Gaussian 作业 (${targets.length})`,
+          cancellable: false,
+        },
+        async (progress) => {
+          progress.report({ message: '正在逐个执行 qdel…' });
+          return jobsProvider.cancelJobs(targets);
+        },
+      );
+
+      if (result.failed === 0 && result.skipped === 0) {
+        info(`已取消 ${result.cancelled} 个作业。`);
+        return;
+      }
+
+      warn(`批量取消完成：成功 ${result.cancelled}，跳过 ${result.skipped}，失败 ${result.failed}。`);
     }),
   );
 
@@ -595,8 +651,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     vscode.commands.registerCommand('chemAssist.openJobOutput', async (item: unknown) => {
-      const selected = jobTreeView.selection.filter((entry) => (entry as { contextValue?: string }).contextValue === 'chemAssistJobItem');
-      const targets = selected.length > 0 ? selected : [item];
+      const targets = resolveJobContextTargets(item, jobTreeView.selection);
 
       const uris: vscode.Uri[] = [];
       for (const target of targets) {

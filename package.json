@@ -10,7 +10,7 @@
     "log visualization",
     "pbs"
   ],
-  "version": "0.6.9",
+  "version": "0.7.0",
   "publisher": "linsay",
   "license": "MIT",
   "homepage": "https://github.com/cfx2020/Gaussian-Copilot",
@@ -210,6 +210,12 @@
             "type": "string"
           },
           "description": "Commands to run before submit command (e.g. module load gaussian)."
+        },
+        "gaussianCopilot.submit.batchDelayMs": {
+          "type": "number",
+          "default": 1500,
+          "minimum": 0,
+          "description": "Delay in milliseconds between files during batch submit. Increase this if the scheduler places quickly submitted jobs on the same node."
         },
         "gaussianCopilot.pbs.queue": {
           "type": "string",
