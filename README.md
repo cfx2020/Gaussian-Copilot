@@ -56,11 +56,12 @@ Gaussian 工作流增强扩展：在 VS Code 中完成 `.gjf` 提交、`.log/.ou
 - 单击作业项即可跳转对应 `.log/.out`
 - 作业右键可直接“可视化对应log/out”
 - 作业右键支持“可视化选中log/out”“打开选中gjf”“下载选中log/out”
+- 作业行的外部打开图标和右键菜单支持用本机程序打开 `.log/.out`，也可多选任务一起打开。
 ![Job result actions](https://raw.githubusercontent.com/cfx2020/Gaussian-Copilot/main/image/PixPin_2026-04-01_00-59-31.jpg)
 
 ### 6) 用本机程序打开结果
 - 右键 `.log/.out/.xyz`，选择 **Gaussian Copilot: 用本机程序打开**，或点击可视化工具栏中的 **外部打开**。
-- `.log/.out` 和 `.xyz` 分别记住一个本机程序，例如 GaussView 和 Avogadro 2；首次使用时选择程序，也可右键选择 **选择本机程序打开…** 更换。
+- `.log/.out` 和 `.xyz` 分别记住一个本机程序，例如 GaussView 和 Avogadro 2；首次使用时选择程序，需要更换时运行 **Gaussian Copilot: 配置本机外部程序…**。
 - 桌面版 VS Code 通过 Remote SSH 连接服务器时，主扩展在服务器运行，**Gaussian Copilot Local** 配套扩展在本机运行。远程文件会先复制到本机临时目录，再交给本机程序。
 - 远程文件通过 VS Code 的现有连接完整读取后保存到本机；超大日志会占用相应内存。
 - 本机打开的是每次点击时的文件快照，保留原文件名；外部程序中的修改不会自动写回服务器，计算继续写入的内容需要再次点击打开才能更新。

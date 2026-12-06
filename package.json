@@ -10,7 +10,7 @@
     "log visualization",
     "pbs"
   ],
-  "version": "0.8.0",
+  "version": "0.8.1",
   "publisher": "linsay",
   "license": "MIT",
   "homepage": "https://github.com/cfx2020/Gaussian-Copilot",
@@ -65,6 +65,11 @@
       {
         "command": "gaussianCopilot.openExternal",
         "title": "Gaussian Copilot: 用本机程序打开",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "gaussianCopilot.openJobExternal",
+        "title": "用本机程序打开任务结果",
         "icon": "$(link-external)"
       },
       {
@@ -168,11 +173,6 @@
           "group": "navigation@22"
         },
         {
-          "command": "gaussianCopilot.chooseExternalApplication",
-          "when": "!explorerResourceIsFolder && resourceFilename =~ /\\.(log|out|xyz)$/i",
-          "group": "navigation@23"
-        },
-        {
           "command": "chemAssist.batchSubmitGjf",
           "when": "!explorerResourceIsFolder && resourceExtname == .gjf",
           "group": "navigation@20"
@@ -196,6 +196,16 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "gaussianCopilot.openJobExternal",
+          "when": "view == chemAssist.jobView && viewItem == chemAssistJobItem",
+          "group": "inline@3"
+        },
+        {
+          "command": "gaussianCopilot.openJobExternal",
+          "when": "view == chemAssist.jobView && viewItem == chemAssistJobItem",
+          "group": "navigation@2.1"
+        },
         {
           "command": "chemAssist.cancelJob",
           "when": "view == chemAssist.jobView && viewItem == chemAssistJobItem",

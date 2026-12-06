@@ -682,6 +682,30 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   context.subscriptions.push(
+    vscode.commands.registerCommand('gaussianCopilot.openJobExternal', async (item: unknown) => {
+      const targets = resolveJobContextTargets(item, jobTreeView.selection);
+      const uris = new Map<string, vscode.Uri>();
+      for (const target of targets) {
+        const uri = await jobsProvider.resolveOutputFileUri(target);
+        if (uri) {
+          uris.set(uri.toString(), uri);
+        }
+      }
+
+      if (!uris.size) {
+        warn('未找到对应的 .log/.out 文件，或存在多个同名结果无法唯一定位。');
+        return;
+      }
+
+      for (const uri of uris.values()) {
+        if (!(await openExternal(uri))) {
+          break;
+        }
+      }
+    }),
+  );
+
+  context.subscriptions.push(
     vscode.commands.registerCommand('chemAssist.openJobGjf', async (item: unknown) => {
       const selected = jobTreeView.selection.filter((entry) => (entry as { contextValue?: string }).contextValue === 'chemAssistJobItem');
       const targets = selected.length > 0 ? selected : [item];
