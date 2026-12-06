@@ -8,14 +8,11 @@
   "gaussianCopilot.submit.preCommands": [
     "source /etc/profile",
     "module load gaussian/g16"
-  ],
-  "gaussianCopilot.pbs.queue": "normal",
-  "gaussianCopilot.pbs.nodes": 1,
-  "gaussianCopilot.pbs.ppn": 16,
-  "gaussianCopilot.pbs.walltime": "72:00:00",
-  "gaussianCopilot.pbs.mem": "32gb"
+  ]
 }
 ```
+
+PBS 队列、核数、内存和时限由实际使用的 `gsub`／提交脚本配置；Gaussian 的计算资源还需要与 `.gjf` 中的设置匹配。
 
 ## 2. 可选命令模板示例
 

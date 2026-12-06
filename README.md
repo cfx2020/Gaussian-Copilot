@@ -58,6 +58,13 @@ Gaussian 工作流增强扩展：在 VS Code 中完成 `.gjf` 提交、`.log/.ou
 - 作业右键支持“可视化选中log/out”“打开选中gjf”“下载选中log/out”
 ![Job result actions](https://raw.githubusercontent.com/cfx2020/Gaussian-Copilot/main/image/PixPin_2026-04-01_00-59-31.jpg)
 
+### 6) 用本机程序打开结果
+- 右键 `.log/.out/.xyz`，选择 **Gaussian Copilot: 用本机程序打开**，或点击可视化工具栏中的 **外部打开**。
+- `.log/.out` 和 `.xyz` 分别记住一个本机程序，例如 GaussView 和 Avogadro 2；首次使用时选择程序，也可右键选择 **选择本机程序打开…** 更换。
+- 桌面版 VS Code 通过 Remote SSH 连接服务器时，主扩展在服务器运行，**Gaussian Copilot Local** 配套扩展在本机运行。远程文件会先复制到本机临时目录，再交给本机程序。
+- 远程文件通过 VS Code 的现有连接完整读取后保存到本机；超大日志会占用相应内存。
+- 本机打开的是每次点击时的文件快照，保留原文件名；外部程序中的修改不会自动写回服务器，计算继续写入的内容需要再次点击打开才能更新。
+
 ## 🚀 Quick Start
 
 1. 安装扩展并打开你的 Gaussian 工作目录。
@@ -107,6 +114,29 @@ Gaussian 工作流增强扩展：在 VS Code 中完成 `.gjf` 提交、`.log/.ou
 ### Templates
 - `gaussianCopilot.templates.custom`：自定义 `.gjf` 模板
 
+### 本机外部程序
+
+在桌面 VS Code 的 **本机** 扩展列表中安装并启用 `linsay.gaussian-copilot-local`。主扩展的扩展包包含此配套扩展；远程工作区仍需保留服务器上的主扩展。浏览器版 VS Code / code-server 没有本机 Node 扩展宿主，不能直接启动电脑上安装的程序。
+
+运行 **Gaussian Copilot: 配置本机外部程序…**，分别为日志和 XYZ 选择应用。也可在本机用户设置中填写：
+
+```json
+{
+  "gaussianCopilot.external.logApplication": "/Applications/GaussView.app",
+  "gaussianCopilot.external.xyzApplication": "/Applications/Avogadro2.app",
+  "gaussianCopilot.external.logArguments": [],
+  "gaussianCopilot.external.xyzArguments": []
+}
+```
+
+程序路径为本机 `.app` 或可执行文件路径。Windows 可使用 `C:\\Program Files\\...\\gview.exe`，Linux 可使用 `/opt/avogadro2/bin/avogadro2`。这些设置只读取本机用户配置，不从工作区读取，也不参与设置同步。
+
+`logArguments` / `xyzArguments` 是逐项传入的参数数组，`{file}` 替换为本机文件路径；普通可执行文件的参数未包含 `{file}` 时，自动在末尾追加路径。macOS `.app` 通过系统的文档打开方式接收文件，附加参数通过 `--args` 传递，仅在应用新启动时生效。无需给路径额外加引号，也不要填写整段 shell 命令或 `.bat/.cmd` 脚本。
+
+### 旧配置清理
+
+当前仅使用 `gaussianCopilot.*` 设置。旧 `chemAssist.*` 设置不再读取；升级时请将仍需保留的提交模板、预执行命令、自定义模板等值填写到对应的 `gaussianCopilot.*` 键后删除旧键。未被源码使用的 `gaussianCopilot.pbs.queue/nodes/ppn/walltime/mem` 也已从设置中移除，资源请求由实际提交脚本或 `.gjf` 内容决定。
+
 ## 🔄 Typical Workflow
 
 1. 用模板生成/编辑 `.gjf`
@@ -134,3 +164,5 @@ npm run package:vsix
 ```
 
 按 `F5` 启动扩展开发主机。
+
+`npm run compile` 和 `npm test` 同时覆盖主扩展与 `local-opener/` 配套扩展。开发外部打开功能时，向 VS Code 同时传入主仓库和 `local-opener/` 两个 `--extensionDevelopmentPath`。`npm run watch:local` 监听配套扩展；`npm run package:vsix` 生成两个独立 VSIX，发布脚本先发布本机配套扩展，再发布主扩展。两者的版本号需要一起更新。

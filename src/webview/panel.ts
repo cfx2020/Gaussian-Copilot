@@ -212,6 +212,9 @@ function buildContinueOptimizationRoute(
   if (calculationType === 'IRC') {
     return buildRoute(templateRoute, 'irc');
   }
+  if (calculationType === 'TS' || calculationType === 'TS+FREQ') {
+    return buildTransitionStateRoute(summary.inputRoute ?? templateRoute, 'calcfc');
+  }
   if (calculationType === 'OPT') {
     const { prefix, body } = ensureRoutePrefix(templateRoute || '#p');
     const kept = removeRouteKeywords(body, ['opt', 'freq', 'irc', 'scrf', 'guess', 'geom']);
@@ -753,6 +756,7 @@ export function showLogPanel(
     }
   });
 
+  let externalOpenPending = false;
   panel.webview.onDidReceiveMessage(async (message: unknown) => {
     const req = message as {
       type?: string;
@@ -765,6 +769,20 @@ export function showLogPanel(
       step?: number;
       copyFormat?: 'gaussian' | 'xyz';
     };
+
+    if (req?.type === 'openExternal') {
+      if (externalOpenPending) {
+        return;
+      }
+      externalOpenPending = true;
+      try {
+        await vscode.commands.executeCommand('gaussianCopilot.openExternal', vscode.Uri.file(sourceLogPath));
+      } finally {
+        externalOpenPending = false;
+        void panel.webview.postMessage({ type: 'openExternalResult' });
+      }
+      return;
+    }
 
     if (req?.type === 'saveSolventPreference') {
       await context.globalState.update(solventSelectionKey, req.solventSelection || 'water');
@@ -1001,6 +1019,24 @@ export function showLogPanel(
     .toolbar-btn:hover {
       background: linear-gradient(180deg, rgba(32, 44, 60, 0.92), rgba(24, 35, 48, 0.88));
       border-color: color-mix(in srgb, var(--gc-panel-border-strong) 78%, rgba(255, 255, 255, 0.08));
+    }
+    .toolbar-btn:focus-visible {
+      outline: 2px solid var(--vscode-focusBorder);
+      outline-offset: 2px;
+    }
+    .toolbar-btn:disabled {
+      opacity: 0.6;
+      cursor: progress;
+    }
+    #openExternalBtn svg {
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.6;
+      stroke-linecap: round;
+      stroke-linejoin: round;
     }
     .toolbar-btn.active {
       background: linear-gradient(180deg, color-mix(in srgb, var(--gc-accent-soft) 92%, transparent), color-mix(in srgb, var(--gc-accent-soft) 78%, transparent));
@@ -2141,6 +2177,11 @@ export function showLogPanel(
         <span class="toolbar-btn-label">信息</span>
       </button>
 
+      <button id="openExternalBtn" class="toolbar-btn" title="用本机应用打开源文件（远程文件会缓存到本机）" aria-label="用本机应用打开源文件">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M11 3h6v6M17 3l-8 8M8 4H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-4"/></svg>
+        <span class="toolbar-btn-label">外部打开</span>
+      </button>
+
       <div class="toolbar-sep"></div>
 
       <div id="toolbarStatus" class="toolbar-status"></div>
@@ -2388,6 +2429,7 @@ export function showLogPanel(
     const vibrationBtn = document.getElementById('vibrationBtn');
     const vibToggleBtn = document.getElementById('vibToggleBtn');
     const infoToggleBtn = document.getElementById('infoToggleBtn');
+    const openExternalBtn = document.getElementById('openExternalBtn');
     const loopPlayBtn = document.getElementById('loopPlayBtn');
     const loopStopBtn = document.getElementById('loopStopBtn');
     const loopPlayCheckbox = document.getElementById('loopPlay');
@@ -3103,6 +3145,16 @@ export function showLogPanel(
       xyz: bindCopyButton(copyXyzBtn, 'xyz'),
     };
 
+    openExternalBtn.addEventListener('click', () => {
+      if (openExternalBtn.disabled) {
+        return;
+      }
+      openExternalBtn.disabled = true;
+      openExternalBtn.setAttribute('aria-busy', 'true');
+      openExternalBtn.querySelector('.toolbar-btn-label').textContent = '打开中…';
+      vscodeApi.postMessage({ type: 'openExternal' });
+    });
+
     ampSlider.addEventListener('input', () => {
       ampLabel.textContent = Number(ampSlider.value).toFixed(1);
     });
@@ -3370,7 +3422,11 @@ export function showLogPanel(
 
     window.addEventListener('message', (event) => {
       const msg = event.data || {};
-      if (msg.type === 'copyCoordinatesResult') {
+      if (msg.type === 'openExternalResult') {
+        openExternalBtn.disabled = false;
+        openExternalBtn.removeAttribute('aria-busy');
+        openExternalBtn.querySelector('.toolbar-btn-label').textContent = '外部打开';
+      } else if (msg.type === 'copyCoordinatesResult') {
         copyFeedback[msg.copyFormat]?.(msg.message, msg.ok);
       } else if (msg.type === 'solventOptions') {
         renderSolvents(msg.options, msg.selection);

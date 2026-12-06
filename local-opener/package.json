@@ -1,0 +1,82 @@
+{
+  "name": "gaussian-copilot-local",
+  "displayName": "Gaussian Copilot Local",
+  "description": "Open Gaussian Copilot files in local GaussView, Avogadro 2, or another configured application, including from Remote SSH workspaces.",
+  "version": "0.8.0",
+  "publisher": "linsay",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cfx2020/Gaussian-Copilot.git",
+    "directory": "local-opener"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Data Science",
+    "Visualization"
+  ],
+  "extensionKind": [
+    "ui"
+  ],
+  "api": "none",
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onCommand:gaussianCopilot.local.openExternal",
+    "onCommand:gaussianCopilot.local.configure"
+  ],
+  "files": [
+    "dist/*.js",
+    "dist/*.js.map",
+    "README.md",
+    "LICENSE",
+    "package.json"
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "Gaussian Copilot 本机外部程序",
+      "properties": {
+        "gaussianCopilot.external.logApplication": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "ignoreSync": true,
+          "description": "本机用于打开 .log/.out 的程序绝对路径，例如 GaussView 可执行文件或 macOS .app。留空时首次打开会提示选择。"
+        },
+        "gaussianCopilot.external.xyzApplication": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "ignoreSync": true,
+          "description": "本机用于打开 .xyz 的程序绝对路径，例如 Avogadro 2 可执行文件或 macOS .app。留空时首次打开会提示选择。"
+        },
+        "gaussianCopilot.external.logArguments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "application",
+          "ignoreSync": true,
+          "description": "打开 .log/.out 时的附加参数，每项作为独立参数传递，不经过 shell。所有 {file} 会替换为本机文件路径；没有占位符时自动传入文件。macOS .app 始终通过文稿打开文件，附加参数经 --args 传入，仅在应用启动时生效。"
+        },
+        "gaussianCopilot.external.xyzArguments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "application",
+          "ignoreSync": true,
+          "description": "打开 .xyz 时的附加参数，每项作为独立参数传递，不经过 shell。所有 {file} 会替换为本机文件路径；没有占位符时自动传入文件。macOS .app 始终通过文稿打开文件，附加参数经 --args 传入，仅在应用启动时生效。"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p .",
+    "test": "node --test dist/test/*.test.js"
+  }
+}

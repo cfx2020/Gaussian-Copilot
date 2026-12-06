@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-06
+
+### Added
+- `.log/.out/.xyz` 右键菜单与可视化工具栏支持使用本机外部程序打开，日志和 XYZ 可分别选择 GaussView、Avogadro 2 或自定义程序。
+- 新增 Gaussian Copilot Local 本机配套扩展，支持桌面 VS Code Remote SSH 将远程文件复制为本机临时快照后打开。
+
+### Changed
+- 设置仅读取 `gaussianCopilot.*`，删除旧 `chemAssist.*` 回退及未被使用的 PBS 资源设置；旧配置需转到当前键名。
+- 编译、测试、打包和发布流程同时处理主扩展与本机配套扩展。
+
+### Fixed
+- Overview 区分 `TS` / `TS+FREQ` 与普通优化任务，支持折行 route、External 计算和 Link1 后续频率步骤；没有同名 `.gjf` 时，按当前帧继续 TS 搜索使用 `CalcFC`，并保留 `nomicro`、`maxcycle` 等控制选项。
+
 ## [0.7.0] - 2026-12-02
 
 ### Added

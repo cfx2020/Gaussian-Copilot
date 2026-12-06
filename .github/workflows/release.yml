@@ -38,16 +38,16 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: gaussian-copilot-vsix
-          path: artifacts/gaussian-copilot.vsix
+          path: artifacts/*.vsix
 
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release create "${GITHUB_REF_NAME}" artifacts/gaussian-copilot.vsix --title "${GITHUB_REF_NAME}" --generate-notes
+            gh release create "${GITHUB_REF_NAME}" artifacts/*.vsix --title "${GITHUB_REF_NAME}" --generate-notes
           else
-            gh release upload "${GITHUB_REF_NAME}" artifacts/gaussian-copilot.vsix --clobber
+            gh release upload "${GITHUB_REF_NAME}" artifacts/*.vsix --clobber
           fi
 
       - name: Publish to Visual Studio Marketplace
@@ -58,7 +58,7 @@ jobs:
             echo "VSCE_PAT is not configured; skipping Visual Studio Marketplace publish."
             exit 0
           fi
-          npm run publish:vsce -- -p "$VSCE_PAT"
+          npm run publish:vsce
 
       - name: Publish to Open VSX
         env:

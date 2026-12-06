@@ -10,7 +10,7 @@
     "log visualization",
     "pbs"
   ],
-  "version": "0.7.0",
+  "version": "0.8.0",
   "publisher": "linsay",
   "license": "MIT",
   "homepage": "https://github.com/cfx2020/Gaussian-Copilot",
@@ -29,13 +29,20 @@
     "Visualization"
   ],
   "files": [
-    "dist/**",
+    "dist/**/*.js",
+    "dist/**/*.js.map",
     "media/**",
     "README.md",
     "LICENSE",
     "package.json"
   ],
   "main": "./dist/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "extensionPack": [
+    "linsay.gaussian-copilot-local"
+  ],
   "icon": "media/icon-gaussian-copilot.png",
   "activationEvents": [
     "onCommand:chemAssist.visualizeLog",
@@ -55,6 +62,19 @@
   ],
   "contributes": {
     "commands": [
+      {
+        "command": "gaussianCopilot.openExternal",
+        "title": "Gaussian Copilot: 用本机程序打开",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "gaussianCopilot.chooseExternalApplication",
+        "title": "Gaussian Copilot: 选择本机程序打开…"
+      },
+      {
+        "command": "gaussianCopilot.configureExternalApplications",
+        "title": "Gaussian Copilot: 配置本机外部程序…"
+      },
       {
         "command": "chemAssist.visualizeLog",
         "title": "可视化此log/out/xyz"
@@ -132,11 +152,26 @@
       ],
       "editor/context": [
         {
+          "command": "gaussianCopilot.openExternal",
+          "when": "resourceFilename =~ /\\.(log|out|xyz)$/i",
+          "group": "navigation@20"
+        },
+        {
           "command": "chemAssist.applyGjfTemplate",
           "when": "resourceExtname == .gjf"
         }
       ],
       "explorer/context": [
+        {
+          "command": "gaussianCopilot.openExternal",
+          "when": "!explorerResourceIsFolder && resourceFilename =~ /\\.(log|out|xyz)$/i",
+          "group": "navigation@22"
+        },
+        {
+          "command": "gaussianCopilot.chooseExternalApplication",
+          "when": "!explorerResourceIsFolder && resourceFilename =~ /\\.(log|out|xyz)$/i",
+          "group": "navigation@23"
+        },
         {
           "command": "chemAssist.batchSubmitGjf",
           "when": "!explorerResourceIsFolder && resourceExtname == .gjf",
@@ -217,31 +252,6 @@
           "minimum": 0,
           "description": "Delay in milliseconds between files during batch submit. Increase this if the scheduler places quickly submitted jobs on the same node."
         },
-        "gaussianCopilot.pbs.queue": {
-          "type": "string",
-          "default": "",
-          "description": "PBS queue name."
-        },
-        "gaussianCopilot.pbs.nodes": {
-          "type": "number",
-          "default": 1,
-          "description": "PBS nodes value."
-        },
-        "gaussianCopilot.pbs.ppn": {
-          "type": "number",
-          "default": 8,
-          "description": "PBS ppn value."
-        },
-        "gaussianCopilot.pbs.walltime": {
-          "type": "string",
-          "default": "48:00:00",
-          "description": "PBS walltime (HH:MM:SS)."
-        },
-        "gaussianCopilot.pbs.mem": {
-          "type": "string",
-          "default": "16gb",
-          "description": "PBS memory setting, e.g. 16gb."
-        },
         "gaussianCopilot.parser.maxFrames": {
           "type": "number",
           "default": 500,
@@ -314,12 +324,14 @@
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
-    "compile": "tsc -p ./",
+    "compile": "tsc -p ./ && tsc -p local-opener/",
     "watch": "tsc -watch -p ./",
-    "test": "node --test dist/test/*.test.js",
-    "package:vsix": "node -e \"require('fs').mkdirSync('artifacts', { recursive: true })\" && vsce package --out artifacts/gaussian-copilot.vsix",
-    "publish:vsce": "vsce publish --packagePath artifacts/gaussian-copilot.vsix --skip-duplicate",
-    "publish:ovsx": "ovsx publish --packagePath artifacts/gaussian-copilot.vsix --skip-duplicate"
+    "watch:local": "tsc -watch -p local-opener/",
+    "test": "node --test dist/test/*.test.js local-opener/dist/test/*.test.js",
+    "package:vsix": "node -e \"require('fs').mkdirSync('artifacts', { recursive: true })\" && vsce package --out artifacts/gaussian-copilot.vsix && npm run package:local-vsix",
+    "package:local-vsix": "cd local-opener && vsce package --out ../artifacts/gaussian-copilot-local.vsix",
+    "publish:vsce": "vsce publish --packagePath artifacts/gaussian-copilot-local.vsix --skip-duplicate && vsce publish --packagePath artifacts/gaussian-copilot.vsix --skip-duplicate",
+    "publish:ovsx": "ovsx publish --packagePath artifacts/gaussian-copilot-local.vsix --skip-duplicate && ovsx publish --packagePath artifacts/gaussian-copilot.vsix --skip-duplicate"
   },
   "devDependencies": {
     "@vscode/vsce": "^3.7.1",

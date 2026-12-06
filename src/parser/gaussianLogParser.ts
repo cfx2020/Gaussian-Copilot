@@ -3,6 +3,7 @@ import * as path from 'path';
 import { Atom, EnergyPoint, Frame, FrequencyMode, GaussianSummary, OverviewInfo, ThermoInfo } from './types';
 import { classifyGaussianTermination } from './termination';
 import { parseXyzFile } from './xyzParser';
+import { splitRouteFields } from './route';
 
 function parseFloatGaussianToken(token: string): number {
   return Number(token.replace(/d/i, 'e'));
@@ -281,8 +282,23 @@ export async function parseGaussianLog(filePath: string, maxFrames: number): Pro
 
     if (/^#[pnt]?(?:\s|$)/i.test(trimmedLine)) {
       const route = readInputRoute(lines, i);
-      if (!inputRoute || /(?:^|[\s,])opt(?=[\s,=(]|$)/i.test(route)) {
+      const keywords = new Map(splitRouteFields(route.replace(/^#[pnt]?\s*/i, '')).map((field) => {
+        const key = field.split(/[\s=(]/, 1)[0].toLowerCase();
+        return [key, field.slice(key.length).trim().replace(/^=\s*/, '')];
+      }));
+      if (!inputRoute || keywords.has('opt')) {
         inputRoute = route;
+      }
+      if (!calculationType) {
+        const optOptions = (keywords.get('opt') ?? '').replace(/^\(|\)$/g, '').trim();
+        const isTs = splitRouteFields(optOptions).some((option) => /^(ts|qst2|qst3)$/i.test(option));
+        calculationType = keywords.has('irc') ? 'IRC'
+          : keywords.has('opt') ? (isTs ? 'TS' : 'OPT')
+          : keywords.has('freq') ? 'FREQ'
+          : 'SP';
+      }
+      if (keywords.has('freq') && (calculationType === 'OPT' || calculationType === 'TS')) {
+        calculationType += '+FREQ';
       }
     }
 
@@ -297,20 +313,6 @@ export async function parseGaussianLog(filePath: string, maxFrames: number): Pro
       ?? line.match(/^\s*#\S*\s+.*?([A-Za-z0-9-]+)\/([A-Za-z0-9()+-]+)\b/i);
     if (routeMatch) {
       basisFromRoute = routeMatch[2];
-      const routeText = line.toLowerCase();
-      if (!calculationType) {
-        if (routeText.includes('irc')) {
-          calculationType = 'IRC';
-        } else if (routeText.includes('freq') && routeText.includes('opt')) {
-          calculationType = 'OPT+FREQ';
-        } else if (routeText.includes('freq')) {
-          calculationType = 'FREQ';
-        } else if (routeText.includes('opt')) {
-          calculationType = 'OPT';
-        } else {
-          calculationType = 'SP';
-        }
-      }
     }
 
     const scanCountMatch = line.match(/Number of optimizations in scan=\s*(\d+)/i);

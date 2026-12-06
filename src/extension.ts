@@ -3,6 +3,7 @@ import { spawn } from 'child_process';
 import * as os from 'os';
 import * as vscode from 'vscode';
 import { getSettings, mergeTemplates } from './config/settings';
+import { configureExternalApplications, openExternal } from './external/openExternal';
 import { initDiagnostics, logError, logInfo } from './logging/diagnostics';
 import { parseGaussianLog } from './parser/gaussianLogParser';
 import { parseXyzFile } from './parser/xyzParser';
@@ -536,6 +537,11 @@ async function handleBatchSubmit(context: vscode.ExtensionContext, jobsProvider:
 export function activate(context: vscode.ExtensionContext): void {
   (globalThis as unknown as { extensionContext: vscode.ExtensionContext }).extensionContext = context;
   initDiagnostics();
+  context.subscriptions.push(
+    vscode.commands.registerCommand('gaussianCopilot.openExternal', (uri?: vscode.Uri) => openExternal(uri)),
+    vscode.commands.registerCommand('gaussianCopilot.chooseExternalApplication', (uri?: vscode.Uri) => openExternal(uri, true)),
+    vscode.commands.registerCommand('gaussianCopilot.configureExternalApplications', configureExternalApplications),
+  );
   const jobsProvider = new JobTreeProvider(context);
 
   context.subscriptions.push(jobsProvider);
