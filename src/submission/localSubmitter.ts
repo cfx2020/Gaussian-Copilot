@@ -1,4 +1,4 @@
-import { exec } from 'child_process';
+import { exec, execFile } from 'child_process';
 import { existsSync } from 'fs';
 import * as path from 'path';
 import { GaussianCopilotSettings } from '../config/settings';
@@ -93,15 +93,22 @@ function executeCommand(
   cwd?: string,
   shell?: string,
   timeout?: number,
+  loginShell = false,
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    exec(command, { cwd, shell, timeout }, (error, stdout, stderr) => {
+    const onComplete = (error: Error | null, stdout: string, stderr: string): void => {
       if (error) {
         reject(new Error(`${error.message}\n${stderr}`.trim()));
         return;
       }
       resolve({ stdout, stderr });
-    });
+    };
+
+    if (loginShell && shell) {
+      execFile(shell, ['-lc', command], { cwd, timeout }, onComplete);
+    } else {
+      exec(command, { cwd, shell, timeout }, onComplete);
+    }
   });
 }
 
@@ -127,12 +134,13 @@ async function runCommand(
   cwd?: string,
   preCommands: string[] = [],
   timeout?: number,
+  loginShell = false,
 ): Promise<{ stdout: string; stderr: string }> {
   const shell = process.platform === 'win32' ? undefined : resolveUnixShell();
   const firstRun = buildCommandWithPrelude(command, preCommands, shell);
 
   try {
-    return await executeCommand(firstRun.executableCommand, cwd, firstRun.shell, timeout);
+    return await executeCommand(firstRun.executableCommand, cwd, firstRun.shell, timeout, loginShell);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (!shouldRetryWithBash(command, message)) {
@@ -140,7 +148,7 @@ async function runCommand(
     }
 
     const retryRun = buildCommandWithPrelude(`bash ${command}`, preCommands, shell);
-    return executeCommand(retryRun.executableCommand, cwd, retryRun.shell, timeout);
+    return executeCommand(retryRun.executableCommand, cwd, retryRun.shell, timeout, loginShell);
   }
 }
 
@@ -209,8 +217,8 @@ export function parseQstatUserOutput(stdout: string): SchedulerJobSummary[] {
       if (parts.length >= 2) {
         name = parts[1];
       }
-      if (parts.length >= 6 && /^[QRCEH]$/.test(parts[5])) {
-        rawState = parts[5];
+      if (parts.length >= 5 && /^[QRCEH]$/.test(parts[4])) {
+        rawState = parts[4];
       }
     }
 
@@ -281,7 +289,7 @@ export class LocalSubmitter implements Submitter {
       };
     }
 
-    const result = await runCommand(`qstat -f ${jobId}`, undefined, this.settings.preCommands, SCHEDULER_COMMAND_TIMEOUT_MS);
+    const result = await runCommand(`qstat -f ${jobId}`, undefined, this.settings.preCommands, SCHEDULER_COMMAND_TIMEOUT_MS, true);
     const stateMatch = result.stdout.match(/job_state\s*=\s*([A-Z])/);
     const state = stateMatch ? normalizePbsState(stateMatch[1]) : 'unknown';
 
@@ -307,7 +315,7 @@ export class LocalSubmitter implements Submitter {
 
     let result;
     try {
-      result = await runCommand(`qdel ${jobId}`, undefined, this.settings.preCommands, SCHEDULER_COMMAND_TIMEOUT_MS);
+      result = await runCommand(`qdel ${jobId}`, undefined, this.settings.preCommands, SCHEDULER_COMMAND_TIMEOUT_MS, true);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       if (isJobMissingInScheduler(message)) {
@@ -344,7 +352,7 @@ export class LocalSubmitter implements Submitter {
     // Prefer -a for less truncated long names, but some PBS variants accept the
     // command while returning a table this parser cannot use.
     try {
-      const result = await runCommand(`qstat -a -u ${quotedUsername}`, undefined, this.settings.preCommands, SCHEDULER_COMMAND_TIMEOUT_MS);
+      const result = await runCommand(`qstat -a -u ${quotedUsername}`, undefined, this.settings.preCommands, SCHEDULER_COMMAND_TIMEOUT_MS, true);
       jobs = parseQstatUserOutput(result.stdout);
     } catch (e) {
       primaryError = e;
@@ -352,7 +360,7 @@ export class LocalSubmitter implements Submitter {
 
     if (!jobs.length) {
       try {
-        const fallbackResult = await runCommand(`qstat -u ${quotedUsername}`, undefined, this.settings.preCommands, SCHEDULER_COMMAND_TIMEOUT_MS);
+        const fallbackResult = await runCommand(`qstat -u ${quotedUsername}`, undefined, this.settings.preCommands, SCHEDULER_COMMAND_TIMEOUT_MS, true);
         jobs = parseQstatUserOutput(fallbackResult.stdout);
       } catch (innerE) {
         const fallbackMessage = innerE instanceof Error ? innerE.message : String(innerE);
@@ -360,6 +368,7 @@ export class LocalSubmitter implements Submitter {
           const primaryMessage = primaryError instanceof Error ? primaryError.message : String(primaryError);
           throw new Error(`Failed to query job status: ${primaryMessage}; fallback failed: ${fallbackMessage}`);
         }
+        throw new Error(`Failed to query job status: ${fallbackMessage}`);
       }
     }
 

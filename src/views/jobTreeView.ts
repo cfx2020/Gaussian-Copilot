@@ -81,14 +81,6 @@ function isJobMissingInScheduler(message: string): boolean {
     || lower.includes('does not exist');
 }
 
-function normalizeDiscoveredFileName(name: string): string {
-  if (!name) {
-    return 'unknown';
-  }
-
-  return name;
-}
-
 function toDisplayJobName(fileName: string): string {
   return fileName.replace(/\.gjf$/i, '');
 }
@@ -423,8 +415,7 @@ export class JobTreeProvider implements vscode.TreeDataProvider<TreeNode>, vscod
 
       const active = activeJobsById.get(job.id);
       if (active) {
-        const nextName = !job.filePath ? normalizeDiscoveredFileName(active.name) : job.fileName;
-        const nextJob = { ...job, fileName: nextName, schedulerWorkDir: active.workDir ?? job.schedulerWorkDir };
+        const nextJob = { ...job, schedulerWorkDir: active.workDir ?? job.schedulerWorkDir };
         if (isSchedulerActiveState(active.state)) {
           snapshotUpdated.push({ ...nextJob, state: active.state, failureReason: undefined });
         } else {
@@ -465,7 +456,7 @@ export class JobTreeProvider implements vscode.TreeDataProvider<TreeNode>, vscod
   private async fetchActiveJobsMap(submitter: Awaited<ReturnType<typeof createSubmitter>>): Promise<Map<string, ActiveJobInfo>> {
     const username = this.resolveSchedulerUsername();
     if (!username) {
-      return new Map();
+      throw new Error('无法确定 PBS 用户名，请设置 gaussianCopilot.jobs.username。');
     }
 
     try {
@@ -473,8 +464,7 @@ export class JobTreeProvider implements vscode.TreeDataProvider<TreeNode>, vscod
       return new Map(jobs.map((job) => [job.id, { name: job.name, state: job.state, workDir: job.workDir }]));
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      logError(`Fetch jobs by user failed (${username}): ${message}`);
-      return new Map();
+      throw new Error(`查询 PBS 用户 ${username} 的作业失败：${message}`);
     }
   }
 
@@ -495,7 +485,7 @@ export class JobTreeProvider implements vscode.TreeDataProvider<TreeNode>, vscod
       discovered.push({
         id,
         backend: 'local',
-        fileName: normalizeDiscoveredFileName(data.name),
+        fileName: data.name || 'unknown',
         submittedAt: new Date().toISOString(),
         state: data.state,
         schedulerWorkDir: data.workDir,
@@ -527,7 +517,7 @@ export class JobTreeProvider implements vscode.TreeDataProvider<TreeNode>, vscod
         return {
           id: job.id,
           submittedAt: job.submittedAt,
-          fileName: schedulerName ? normalizeDiscoveredFileName(schedulerName) : job.fileName,
+          fileName: schedulerName ?? job.fileName,
           schedulerWorkDir: schedulerWorkDir ?? job.schedulerWorkDir,
           state: isSchedulerActiveState(status.state) ? status.state : job.state,
           failureReason: undefined,

@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as vscode from 'vscode';
 import { getSettings, mergeTemplates } from './config/settings';
 import { configureExternalApplications, openExternal } from './external/openExternal';
-import { initDiagnostics, logError, logInfo } from './logging/diagnostics';
+import { initDiagnostics, logError, logInfo, showDiagnostics } from './logging/diagnostics';
 import { parseGaussianLog } from './parser/gaussianLogParser';
 import { parseXyzFile } from './parser/xyzParser';
 import { createSubmitter } from './submission/submitter';
@@ -599,18 +599,27 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.commands.registerCommand('chemAssist.refreshJobs', async () => {
       const startedAt = Date.now();
-      await vscode.window.withProgress(
-        {
-          location: vscode.ProgressLocation.Notification,
-          title: '正在刷新 Gaussian 作业状态',
-          cancellable: false,
-        },
-        async (progress) => {
-          progress.report({ message: '正在查询 PBS 队列…' });
-          await jobsProvider.refreshStatuses();
-        },
-      );
-      info(`作业状态已刷新（${Date.now() - startedAt}ms）`);
+      try {
+        await vscode.window.withProgress(
+          {
+            location: vscode.ProgressLocation.Notification,
+            title: '正在刷新 Gaussian 作业状态',
+            cancellable: false,
+          },
+          async (progress) => {
+            progress.report({ message: '正在查询 PBS 队列…' });
+            await jobsProvider.refreshStatuses();
+          },
+        );
+        info(`作业状态已刷新（${Date.now() - startedAt}ms）`);
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        logError(`Refresh jobs failed: ${message}`);
+        const action = await vscode.window.showErrorMessage('作业状态刷新失败，请检查 PBS 环境和作业用户名。', '查看日志');
+        if (action === '查看日志') {
+          showDiagnostics();
+        }
+      }
     }),
   );
 

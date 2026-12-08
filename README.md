@@ -46,7 +46,7 @@ Gaussian 工作流增强扩展：在 VS Code 中完成 `.gjf` 提交、`.log/.ou
 
 ### 4) 作业时间线与状态跟踪
 - 按时间批次分组显示提交记录
-- 自动识别 `qstat -u <username>` 中该用户已在队列中的作业（含安装插件前提交的作业）
+- 自动识别 PBS 队列中该用户的作业，包括在终端通过 `fast`、`gsub` 等命令提交以及安装插件前提交的作业
 - 状态显示：排队中 / 运行中 / 已完成 / 失败 / 已取消
 - 失败作业可显示原因摘要（如 L9999、SCF 不收敛等）
 - 支持杀作业、重新提交选中 `.gjf`、删除单条、清理已结束作业
@@ -99,6 +99,10 @@ Gaussian 工作流增强扩展：在 VS Code 中完成 `.gjf` 提交、`.log/.ou
 ### Job View
 - `gaussianCopilot.jobs.autoRefreshSeconds`：作业状态自动刷新间隔（秒，`0` 表示关闭）
 - `gaussianCopilot.jobs.username`：用于 `qstat -u` 的用户名；留空时自动从 `USER/LOGNAME/USERNAME` 推断
+
+终端提交的 PBS 作业会在下次自动刷新或点击 **刷新作业状态** 后出现在看板中，无需经过插件提交。Remote SSH 下，队列查询在服务器端执行；Unix 下查询使用非交互登录 shell，并执行配置的预执行命令，以加载 PBS 的 PATH、模块等环境。
+
+如果手动刷新失败，已有记录和状态会保留；点击通知中的 **查看日志** 可打开 Gaussian Copilot 输出，检查 `qstat` 错误及查询的用户名。请确认服务器终端中 `qstat -u <用户名>` 能列出作业；与当前登录用户不同时，设置 `gaussianCopilot.jobs.username`。
 
 ### Parser
 - `gaussianCopilot.parser.maxFrames`：解析时保留的最大结构帧数
@@ -153,7 +157,7 @@ Gaussian 工作流增强扩展：在 VS Code 中完成 `.gjf` 提交、`.log/.ou
 - 若你在 macOS/Windows 使用 VS Code Remote SSH 连接到 Linux/PBS 服务器，扩展会在远端运行，按本地模式配置即可。
 - Linux 下提交会优先使用 `bash` 并自动加载 `~/.bashrc`，可直接使用 `gsub` 这类 alias。
 - 若提交命令是脚本路径且遇到 `Permission denied`，扩展会自动回退为 `bash <你的脚本命令>` 重试一次。
-- 当调度器状态不可用时，扩展会根据输出文件内容推断“完成/失败”。
+- 作业不在队列中时，扩展会结合单作业查询和本次提交的新输出确认“完成/失败”；队列查询失败时保留已有状态。
 
 ## Development
 
